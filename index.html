@@ -97,6 +97,9 @@ main{padding-block:16px 120px}
 .whocard{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:16px;margin-bottom:16px;display:flex;flex-wrap:wrap;align-items:center;gap:12px}
 .whocard h2{font-size:1.15rem;flex:1 1 220px}
 .whocard .btns{display:flex;flex-wrap:wrap;gap:8px}
+#synccard p{flex:1 1 100%;color:var(--ink2);font-size:.93rem;order:2}
+#synccard .btns{order:3}
+#synccard p.problem{color:var(--danger);font-weight:500}
 .who-btn{display:flex;align-items:center;gap:8px;border:2px solid var(--c);background:var(--t);border-radius:999px;padding:5px 16px 5px 6px;font-weight:600}
 .who-btn svg{width:38px;height:38px}
 
@@ -291,6 +294,8 @@ dialog::backdrop{background:rgba(20,16,60,.6)}
   .msg{margin-top:2px}
   .lights{gap:18px;padding-bottom:28px}
   .hero{grid-template-columns:minmax(0,1fr) 250px}
+  #synccard h2{flex:0 0 auto}
+  #synccard p{flex:1 1 240px}
   .tabs{position:relative;z-index:5;width:max-content;margin:-22px auto 0;gap:8px;padding:6px;border:1px solid var(--line);border-radius:999px;box-shadow:0 10px 26px rgba(30,24,90,.16)}
   .tab{padding:5px 26px 5px 8px;min-width:190px;justify-content:flex-start}
   main{padding-block:22px 48px}
@@ -346,6 +351,7 @@ dialog::backdrop{background:rgba(20,16,60,.6)}
 
 <main class="wrap">
   <div class="banner" id="banner" hidden>This browser is not saving data (private mode or storage blocked). Anything you add will be lost when you close the page.</div>
+  <div class="whocard" id="synccard" hidden></div>
   <div class="whocard" id="whocard" hidden></div>
 
   <section id="viewDay" aria-label="Tasks">
@@ -375,7 +381,7 @@ dialog::backdrop{background:rgba(20,16,60,.6)}
     <div class="columns" id="monthCols"></div>
   </section>
 
-  <footer>Made with love for two · v01-31-12-2026 R02</footer>
+  <footer>Made with love for two · v01-31-12-2026 R04</footer>
 </main>
 
 <canvas id="fx" aria-hidden="true"></canvas>
@@ -385,6 +391,22 @@ dialog::backdrop{background:rgba(20,16,60,.6)}
 
 <script>
 "use strict";
+/* =====================================================================
+   LIVE SYNC SETUP
+   Paste your Firebase web app config between the braces below
+   (Firebase console > Project settings > Your apps > firebaseConfig).
+   Leave it empty to keep using share links only.
+   The config is not a password. Your data is protected by Google sign-in
+   and by the database rules, which list the two allowed addresses.
+   ===================================================================== */
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyBkJccyqNDeaMKlx1CGCCQZYdeAtJECFig",
+  authDomain: "sidebyside-79948.firebaseapp.com",
+  databaseURL: "https://sidebyside-79948-default-rtdb.firebaseio.com",
+  projectId: "sidebyside-79948",
+  appId: "1:612090001099:web:b9ced57c69c80a2e538d4e"
+};
+const FIREBASE_SDK = 'https://www.gstatic.com/firebasejs/13.5.1/';
 /* ================= constants ================= */
 const KEY = 'sideBySide.v1', PKEY = 'sideBySide.prefs.v1';
 const PEOPLE = ['y','a'];
@@ -428,6 +450,10 @@ const P = {
   plus:'<path d="M12 5v14M5 12h14"/>',
   arrowIn:'<path d="M12 5v14M6 13l6 6 6-6"/>',
   arrowOut:'<path d="M12 19V5M6 11l6-6 6 6"/>',
+  cloud:'<path d="M7 18h10a4 4 0 0 0 .5-7.970A6 6 0 0 0 6 9.700 4.200 4.200 0 0 0 7 18z"/>',
+  cloudOk:'<path d="M7 19h10a4 4 0 0 0 .5-7.970A6 6 0 0 0 6 10.700 4.200 4.200 0 0 0 7 19z"/><path d="M9.200 14.200l2.100 2.100 3.800-3.900"/>',
+  cloudOff:'<path d="M7 18h10a4 4 0 0 0 .5-7.970A6 6 0 0 0 6 9.700 4.200 4.200 0 0 0 7 18z"/><path d="M4 3l16 18"/>',
+  cloudBad:'<path d="M7 19h10a4 4 0 0 0 .5-7.970A6 6 0 0 0 6 10.700 4.200 4.200 0 0 0 7 19z"/><path d="M12 10.500v3.500M12 16.500h.01"/>',
   hide:'<path d="M3 3l18 18M10.500 6.200A9 9 0 0 1 21 12a14 14 0 0 1-2.200 3M6.500 7.500A14 14 0 0 0 3 12s3.500 6 9 6c1.400 0 2.700-.4 3.800-1"/>'
 };
 const ic = n => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
@@ -566,6 +592,9 @@ const CHEERS = [
 
 /* ================= state ================= */
 const now = () => Date.now();
+/* a change is always newer than what it replaces, even if the other device's clock runs ahead */
+const stamp = prev => Math.max(now(), (prev||0)+1);
+const sync = {on:!!FIREBASE_CONFIG.apiKey, fb:null, user:null, ready:false, online:false, blocked:false, raw:null, stops:[], problem:'', fresh:false};
 const uid = () => now().toString(36) + Math.random().toString(36).slice(2,8);
 function blank(){
   return {
@@ -619,7 +648,7 @@ function clean(raw){
 }
 
 let S = clean(readJSON(KEY));
-let prefs = Object.assign({me:null, asked:false, view:'day', show:null, filter:{}, sort:{}, bag:[]}, readJSON(PKEY)||{});
+let prefs = Object.assign({me:null, asked:false, view:'day', show:null, filter:{}, sort:{}, hidden:{}, bag:[]}, readJSON(PKEY)||{});
 if(!PEOPLE.includes(prefs.me)) prefs.me = null;
 
 function save(){ try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){ storageOK=false; $('#banner').hidden=false; } }
@@ -660,7 +689,7 @@ function monthMembers(){
   const def = prefs.me || 'y';
   /* someone whose month arrived through a shared link shows up without being added by hand */
   const used = p => Object.values(S.money).some(m=>!m.del&&m.who===p) || Object.values(S.tasks).some(t=>!t.del&&t.who===p&&t.scope==='month');
-  const set = PEOPLE.filter(p => S.month[p].on===true || (S.month[p].on===null && (p===def || used(p))));
+  const set = PEOPLE.filter(p => !prefs.hidden[p] && (S.month[p].on===true || p===def || used(p)));
   return set.length ? set : [def];
 }
 
@@ -995,10 +1024,10 @@ function wireColumn(el,scope,p){
       const id = form.closest('li').dataset.id, t=S.tasks[id];
       const text = form.text.value.trim();
       if(!t || !text){ form.text.focus(); return; }
-      Object.assign(t,{text,u:now()},readOpts(form,'e'+scope+p));
+      Object.assign(t,{text,u:stamp(t.u)},readOpts(form,'e'+scope+p));
       el.editing=null; commit();
     } else if(kind==='note'){
-      S.people[p].note = form.note.value.trim(); S.people[p].nu = now();
+      S.people[p].note = form.note.value.trim(); S.people[p].nu = stamp(S.people[p].nu);
       el.noteOpen=false; $('textarea',el).remove(); commit();
       if(S.people[p].note) toast(`Note saved for ${FIRST[p]} 💌`);
     } else if(kind==='money'){
@@ -1035,7 +1064,7 @@ function wireColumn(el,scope,p){
     else if(act==='up'||act==='down'){
       const list = orderedTasks(p,scope), i=list.findIndex(t=>t.id===id), j=act==='up'?i-1:i+1;
       if(list[j]){
-        const a=list[i], c=list[j], o=a.order; a.order=c.order; c.order=o; a.u=c.u=now();
+        const a=list[i], c=list[j], o=a.order; a.order=c.order; c.order=o; a.u=stamp(a.u); c.u=stamp(c.u);
         el.editing=null; commit(); el.editing=id; render();
       }
     }
@@ -1049,12 +1078,12 @@ function wireColumn(el,scope,p){
     else if(act==='note'){ el.noteOpen=true; render(); }
     else if(act==='notecancel'){ el.noteOpen=false; el.refs.note.innerHTML=''; render(); }
     else if(act==='notedel'){
-      const old=S.people[p].note; S.people[p].note=''; S.people[p].nu=now(); commit();
-      toast('Note removed', ()=>{ S.people[p].note=old; S.people[p].nu=now(); commit(); });
+      const old=S.people[p].note; S.people[p].note=''; S.people[p].nu=stamp(S.people[p].nu); commit();
+      toast('Note removed', ()=>{ S.people[p].note=old; S.people[p].nu=stamp(S.people[p].nu); commit(); });
     }
     else if(act==='hide'){
-      monthMembers().forEach(q=>{ S.month[q]={on:q!==p, u:now()}; });
-      commit(); toast(`${FIRST[p]}'s month is hidden. Nothing was deleted.`);
+      prefs.hidden={[p]:true}; savePrefs(); render();
+      toast(`${FIRST[p]}'s month is hidden on this device. Nothing was deleted.`);
     }
     else if(act==='carry'){
       const prev = shiftMonth(curMonth,-1);
@@ -1062,7 +1091,7 @@ function wireColumn(el,scope,p){
         /* id derived from the source so both devices create the same copy */
         const nid = (t.id+'-'+curMonth).slice(0,40);
         S.tasks[nid] = Object.assign({},t,{id:nid,month:curMonth,order:now()+i,u:now()});
-        t.carried=true; t.u=now();
+        t.carried=true; t.u=stamp(t.u);
       });
       commit();
     }
@@ -1080,15 +1109,15 @@ function wireColumn(el,scope,p){
   });
 }
 function removeItems(bag,ids,msg){
-  ids.forEach(id=>{ const t=S[bag][id]; if(t){ t.del=true; t.u=now(); } });
+  ids.forEach(id=>{ const t=S[bag][id]; if(t){ t.del=true; t.u=stamp(t.u); } });
   commit();
-  toast(msg, ()=>{ ids.forEach(id=>{ const t=S[bag][id]; if(t){ t.del=false; t.u=now(); } }); commit(); });
+  toast(msg, ()=>{ ids.forEach(id=>{ const t=S[bag][id]; if(t){ t.del=false; t.u=stamp(t.u); } }); commit(); });
 }
 function toggleTask(box){
   const li = box.closest('li'), t = S.tasks[li.dataset.id];
   if(!t) return;
   const r = box.getBoundingClientRect(), x=r.left+r.width/2, y=r.top+r.height/2;
-  t.done = box.checked; t.u = now();
+  t.done = box.checked; t.u = stamp(t.u);
   commit();
   if(!t.done) return;
   const mine = tasksOf(t.who,t.scope), other = tasksOf(t.who==='y'?'a':'y',t.scope);
@@ -1106,7 +1135,7 @@ function toggleTask(box){
 function renderMonth(){
   $('#monthbar').innerHTML = `<button type="button" class="round" data-m="-1" aria-label="Previous month">${ic('left')}</button><h2>${monthName(curMonth)}</h2><button type="button" class="round" data-m="1" aria-label="Next month">${ic('right')}</button>`;
   const members = monthMembers();
-  const all = sums(members.flatMap(moneyOf));
+  const all = sums(PEOPLE.flatMap(moneyOf));
   const goal = (S.goals[curMonth]||{}).amount || 0;
   const saved = Math.max(all.left,0);
   const p = goal>0 ? saved/goal : 0;
@@ -1120,7 +1149,7 @@ function renderMonth(){
     : `${Math.round(p*100)}% of the way. ${fmtMoney(Math.round((goal-saved)*100)/100)} to go, and the lights get brighter.`;
   const gf = $('#goalForm');
   if(document.activeElement!==gf.goal) gf.goal.value = goal>0 ? goal : '';
-  $('#together').innerHTML = members.length>1 ? `<span>Together in <b>${fmtMoney(all.inn)}</b></span><span>Out <b>${fmtMoney(all.out)}</b></span><span>Left <b>${fmtMoney(all.left)}</b></span>` : '';
+  $('#together').innerHTML = members.length>1 || PEOPLE.every(q=>moneyOf(q).length) ? `<span>Together in <b>${fmtMoney(all.inn)}</b></span><span>Out <b>${fmtMoney(all.out)}</b></span><span>Left <b>${fmtMoney(all.left)}</b></span>` : '';
 
   const hidden = PEOPLE.filter(q=>!members.includes(q));
   $('#invite').innerHTML = hidden.map(q=>`<button type="button" class="btn" data-add="${q}" style="--c:var(--${q}m);--cd:var(--${q}md)">${ic('plus')}Add ${FULL[q]}’s month</button>`).join('');
@@ -1170,7 +1199,7 @@ function render(){
   prefs.view==='month' ? renderMonth() : renderDay();
   renderLights();
 }
-function commit(){ save(); render(); }
+function commit(){ save(); render(); pushChanges(); }
 
 /* ================= toast ================= */
 let toastTimer;
@@ -1295,11 +1324,13 @@ const dlgHead = title => `<div class="dlg-head"><h2>${title}</h2><button type="b
 async function openShare(){
   const d=$('#dlgShare');
   const web = /^https?:$/.test(location.protocol);
-  d.innerHTML = `<div class="dlg">${dlgHead('Share between devices')}
-    <p>Each phone or laptop keeps its own copy. Send your ${web?'link':'code'} to the other one; opening it there adds your changes, and the newest change wins.</p>
+  const live = !!sync.user;
+  d.innerHTML = `<div class="dlg">${dlgHead(live?'Sync and backup':'Share between devices')}
+    ${sync.on && sync.fb ? `<div><h3>Live sync</h3><p id="syncline" style="margin-bottom:8px">${esc(syncLine())}</p><div class="row">${live?'<button type="button" class="btn" data-do="signout">Sign out</button>':'<button type="button" class="btn primary" data-do="signin">Sign in with Google</button>'}</div></div>` : ''}
+    <div ${live?'hidden':''} style="display:flex;flex-direction:column;gap:16px"><p>Each phone or laptop keeps its own copy. Send your ${web?'link':'code'} to the other one; opening it there adds your changes, and the newest change wins.</p>
     <div class="row"><button type="button" class="btn primary" data-do="copy">Copy my update ${web?'link':'code'}</button>${navigator.share?'<button type="button" class="btn" data-do="send">Send it…</button>':''}</div>
     <textarea id="outCode" readonly aria-label="Your update" hidden></textarea>
-    <div><h3>Got one from your love?</h3><textarea id="inCode" placeholder="Paste the link or code here" aria-label="Paste a link or code"></textarea><div class="row" style="margin-top:8px"><button type="button" class="btn" data-do="merge">Merge it</button></div></div>
+    <div><h3>Got one from your love?</h3><textarea id="inCode" placeholder="Paste the link or code here" aria-label="Paste a link or code"></textarea><div class="row" style="margin-top:8px"><button type="button" class="btn" data-do="merge">Merge it</button></div></div></div>
     <div><h3>Backup</h3><p style="margin-bottom:8px">Keep a file now and then, in case the browser is cleared.</p><div class="row"><button type="button" class="btn" data-do="backup">Download backup</button><button type="button" class="btn" data-do="restore">Restore a backup</button></div><input type="file" accept="application/json,.json" id="file" hidden></div>
   </div>`;
   d.payload = null;
@@ -1309,9 +1340,12 @@ async function openShare(){
 }
 $('#dlgShare').addEventListener('click', async e=>{
   const d=e.currentTarget, b=e.target.closest('[data-do]');
-  if(!b || !d.payload && b.dataset.do!=='merge') return;
+  if(!b) return;
   const act=b.dataset.do;
-  if(act==='copy'){
+  if(!d.payload && (act==='copy'||act==='send')) return;
+  if(act==='signin'){ d.close(); signIn(); }
+  else if(act==='signout'){ d.close(); signOutSync(); toast('Signed out. Your data stays on this device.'); }
+  else if(act==='copy'){
     const ok = await copyText(d.payload);
     if(ok){ b.textContent='Copied! Now paste it in your chat 💌'; }
     else { const o=$('#outCode',d); o.hidden=false; o.value=d.payload; o.select(); b.textContent='Select and copy the text below'; }
@@ -1331,11 +1365,20 @@ $('#dlgShare').addEventListener('click', async e=>{
 });
 $('#dlgShare').addEventListener('change', async e=>{
   if(e.target.id!=='file' || !e.target.files[0]) return;
+  const host = e.currentTarget;
   try{
     const raw = JSON.parse(await e.target.files[0].text());
     if(!raw || raw.v!==1 || !raw.tasks) throw 0;
-    if(!confirm('Replace everything on this device with this backup?')) return;
-    S = clean(raw); e.currentTarget.close(); commit(); toast('Backup restored ✨');
+    const dlg = host, back = clean(raw);
+    if(sync.user){
+      if(!confirm('Bring back everything in this backup, for both of you? Things added since then are kept.')) return;
+      ['tasks','money'].forEach(bag=>{ for(const [k,v] of Object.entries(back[bag])) if(!v.del) S[bag][k] = Object.assign(v,{u:stamp(S[bag][k] && S[bag][k].u)}); });
+      for(const [k,g] of Object.entries(back.goals)) S.goals[k] = {amount:g.amount, u:stamp(S.goals[k] && S.goals[k].u)};
+    } else {
+      if(!confirm('Replace everything on this device with this backup?')) return;
+      S = back;
+    }
+    dlg.close(); commit(); toast('Backup restored ✨');
   }catch(err){ $('#dlgShare').close(); toast('That file is not a Side by Side backup.'); }
 });
 
@@ -1360,9 +1403,9 @@ function openSettings(){
 }
 $('#dlgSettings').addEventListener('change', e=>{
   const t=e.target, n=t.name, v=t.value;
-  if(/^theme/.test(n)){ const p=n.slice(5); S.people[p].theme=v; S.people[p].u=now(); }
-  else if(/^look/.test(n)){ const p=n.slice(4); S.people[p].look=v; S.people[p].u=now(); }
-  else if(n==='cur'){ S.currency={v,u:now()}; }
+  if(/^theme/.test(n)){ const p=n.slice(5); S.people[p].theme=v; S.people[p].u=stamp(S.people[p].u); }
+  else if(/^look/.test(n)){ const p=n.slice(4); S.people[p].look=v; S.people[p].u=stamp(S.people[p].u); }
+  else if(n==='cur'){ S.currency={v,u:stamp(S.currency.u)}; }
   else if(n==='me'){ prefs.me=v||null; prefs.asked=true; prefs.show=v||'both'; savePrefs(); showMessage($('#msg').textContent); }
   commit();
   const scroll = e.currentTarget.scrollTop;
@@ -1371,10 +1414,164 @@ $('#dlgSettings').addEventListener('change', e=>{
 });
 $('#dlgSettings').addEventListener('click', e=>{
   if(!e.target.closest('[data-wipe]')) return;
-  if(!confirm('Erase all tasks, money and notes stored on this device? This cannot be undone.')) return;
-  S=blank(); prefs.me=null; prefs.asked=false; savePrefs(); e.currentTarget.close(); commit(); toast('A clean, fresh start 🤍');
+  const question = sync.user ? 'Erase what is stored on this device and sign out? The shared online copy is kept.'
+    : 'Erase all tasks, money and notes stored on this device? This cannot be undone.';
+  if(!confirm(question)) return;
+  if(sync.user) signOutSync();
+  S=blank(); prefs.me=null; prefs.asked=false; prefs.hidden={}; savePrefs(); e.currentTarget.close(); commit(); toast('A clean, fresh start 🤍');
 });
 $$('dialog').forEach(d=>d.addEventListener('click', e=>{ if(e.target===d || e.target.closest('[data-close]')) d.close(); }));
+
+/* ================= live sync ================= */
+/* Each device keeps its full copy. The database holds the same items, and for every
+   item the newest change wins, so it does not matter who was offline or for how long. */
+function syncState(){
+  if(sync.problem) return 'problem';
+  if(!sync.fb) return 'loading';
+  if(!sync.user) return 'signedout';
+  if(!sync.ready) return 'connecting';
+  return sync.online ? 'live' : 'offline';
+}
+function syncLine(){
+  const who = sync.user ? `Signed in as ${sync.user.email}. ` : '';
+  return {
+    live: who+'Changes show up on the other device within seconds.',
+    offline: who+'You are offline. Changes are kept here and sent when you reconnect.',
+    connecting: who+'Connecting…',
+    signedout: 'Sign in once on each device to see each other\u2019s changes.',
+    loading: 'Loading…',
+    problem: sync.problem
+  }[syncState()];
+}
+function updateSyncUI(){
+  if(!sync.on) return;
+  const st = syncState();
+  const [icon,label] = {live:['cloudOk','Live'], offline:['cloudOff','Offline'], connecting:['cloud','Connecting'],
+    signedout:['cloud','Sign in'], loading:['cloud','Sync'], problem:['cloudBad','Sync issue']}[st];
+  const b = $('#btnShare');
+  b.innerHTML = ic(icon)+`<span>${label}</span>`;
+  b.setAttribute('aria-label', 'Sync and backup: '+label);
+  const c = $('#synccard');
+  c.hidden = !(st==='signedout' || st==='problem');
+  if(!c.hidden){
+    const signIn = '<button type="button" class="btn primary" data-sync="in">Sign in with Google</button>';
+    c.innerHTML = st==='signedout'
+      ? `<h2>See each other’s changes live</h2><p>Sign in once with your Google account on each device.</p><div class="btns">${signIn}</div>`
+      : `<h2>Live sync needs a look</h2><p class="problem">${esc(sync.problem)}</p><div class="btns">${
+          sync.fb ? (sync.user ? '<button type="button" class="btn primary" data-sync="retry">Try again</button><button type="button" class="btn" data-sync="out">Sign out</button>' : signIn)
+                  : '<button type="button" class="btn primary" data-sync="reload">Reload</button>'}</div>`;
+  }
+  const line = $('#syncline'); if(line) line.textContent = syncLine();
+}
+function problem(text){ sync.problem = text; updateSyncUI(); }
+
+async function startSync(){
+  if(!sync.on) return;
+  updateSyncUI();
+  if(!/^https?:$/.test(location.protocol)) return problem('Live sync works from your web address (for example on GitHub), not from a file opened on this device.');
+  if(!FIREBASE_CONFIG.databaseURL) return problem('The Firebase config has no databaseURL. Create the Realtime Database first, then copy the config again.');
+  let A, U, D;
+  try{ [A,U,D] = await Promise.all(['app','auth','database'].map(n=>import(FIREBASE_SDK+'firebase-'+n+'.js'))); }
+  catch(e){ return problem('Could not load Google’s sync library. Check your connection, then reload. Your data is safe on this device.'); }
+  try{
+    const app = A.initializeApp(FIREBASE_CONFIG);
+    sync.fb = {U, D, auth:U.getAuth(app), db:D.getDatabase(app)};
+  }catch(e){ return problem('The Firebase config does not look right. Copy it again from Project settings.'); }
+  U.onAuthStateChanged(sync.fb.auth, watch);
+}
+function stopWatching(){
+  sync.stops.forEach(stop=>stop());
+  Object.assign(sync, {stops:[], ready:false, online:false, blocked:false, raw:null, problem:''});
+}
+function watch(user){
+  stopWatching();
+  sync.user = user;
+  if(user){
+    const {D,db} = sync.fb;
+    sync.stops.push(D.onValue(D.ref(db,'.info/connected'), snap=>{ sync.online=!!snap.val(); updateSyncUI(); }));
+    sync.stops.push(D.onValue(D.ref(db,'planner'), snap=>receive(snap.val()||{}), ()=>{
+      problem(`${user.email} is not allowed to open this planner. Add this address to the database rules, or sign out and use the other account.`);
+    }));
+  }
+  updateSyncUI();
+}
+function receive(raw){
+  const first = !sync.ready;
+  const wasDone = new Set(Object.values(S.tasks).filter(t=>t.done&&!t.del).map(t=>t.id));
+  const oldNote = prefs.me ? S.people[prefs.me].note : '';
+  sync.raw = raw; sync.ready = true;
+  const changed = merge(clean(raw));
+  save();
+  if(changed){ render(); if(!first) announce(wasDone, oldNote); }
+  updateSyncUI();
+  pushChanges();
+  if(first && sync.fresh){ sync.fresh=false; toast('Connected. You’ll see each other’s changes live 💞'); }
+}
+/* sends whatever is newer here than in the database */
+function pushChanges(){
+  if(!sync.user || !sync.ready || sync.blocked) return;
+  const r = sync.raw, out = {};
+  const age = (o,k='u') => (o && +o[k]) || 0;
+  ['tasks','money'].forEach(bag=>{ for(const [id,v] of Object.entries(S[bag])){ const there=(r[bag]||{})[id]; if(!there || v.u>age(there)) out[bag+'/'+id]=v; } });
+  for(const [m,g] of Object.entries(S.goals)) if(g.u>age((r.goals||{})[m])) out['goals/'+m]=g;
+  PEOPLE.forEach(p=>{
+    const there = (r.people||{})[p];
+    if(S.people[p].u>age(there) || S.people[p].nu>age(there,'nu')) out['people/'+p]=S.people[p];
+    if(S.month[p].u>age((r.month||{})[p])) out['month/'+p]=S.month[p];
+  });
+  if(S.currency.u>age(r.currency)) out.currency=S.currency;
+  if(!Object.keys(out).length) return;
+  const {D,db} = sync.fb;
+  D.update(D.ref(db,'planner'), JSON.parse(JSON.stringify(out))).catch(()=>{
+    sync.blocked = true;
+    problem('The database refused a change. Check that the rules list your Google address. Your data is safe on this device.');
+  });
+}
+/* a little joy when the other one does something while you are watching */
+function announce(wasDone, oldNote){
+  const busy = !$('#toast').hidden && $('#toast button');
+  const finished = Object.values(S.tasks).filter(t=>t.done && !t.del && !wasDone.has(t.id) && t.who!==prefs.me && now()-t.u<10*60e3);
+  if(finished.length){
+    const who = finished[0].who;
+    const string = $$('#lights .string')[PEOPLE.indexOf(who)].getBoundingClientRect();
+    const seen = string.bottom>0 && string.top<innerHeight;
+    burst(seen ? string.left+string.width/2 : innerWidth/2, seen ? string.top+16 : 130, who, true);
+    if(!busy) toast(finished.length===1 ? `${FIRST[who]} just finished “${finished[0].text.slice(0,60)}” 🎉` : `${finished.length} tasks just got finished 🎉`);
+  } else if(prefs.me && S.people[prefs.me].note && S.people[prefs.me].note!==oldNote && !busy){
+    toast('A new note is waiting for you 💌');
+  }
+}
+function signIn(){
+  if(!sync.fb) return;
+  const {U,auth} = sync.fb, google = new U.GoogleAuthProvider();
+  google.setCustomParameters({prompt:'select_account'});
+  sync.fresh = true; sync.problem = '';
+  /* called straight from the tap, otherwise phones block the Google window */
+  U.signInWithPopup(auth, google).catch(e=>{
+    sync.fresh = false;
+    const code = (e && e.code) || '';
+    if(/popup-closed|cancelled-popup/.test(code)) return updateSyncUI();
+    problem(/popup-blocked/.test(code) ? 'Your browser blocked the Google window. Allow pop-ups for this page and try again.'
+      : /unauthorized-domain/.test(code) ? `In Firebase, add ${location.hostname} under Authentication > Settings > Authorized domains.`
+      : /operation-not-allowed|configuration-not-found/.test(code) ? 'In Firebase, turn on Google under Authentication > Sign-in method.'
+      : /api-key/.test(code) ? 'The Firebase config does not look right. Copy it again from Project settings.'
+      : /network/.test(code) ? 'No connection. Try again when you are online.'
+      : 'Google sign-in did not work here. If you opened this inside WhatsApp or another app, open it in Chrome or Safari.');
+  });
+}
+function signOutSync(){
+  if(!sync.fb) return;
+  stopWatching(); sync.user = null; updateSyncUI();
+  sync.fb.U.signOut(sync.fb.auth).catch(()=>{});
+}
+$('#synccard').addEventListener('click', e=>{
+  const b=e.target.closest('[data-sync]'); if(!b) return;
+  const act=b.dataset.sync;
+  if(act==='in') signIn();
+  else if(act==='out') signOutSync();
+  else if(act==='retry') watch(sync.user);
+  else location.reload();
+});
 
 /* ================= wiring ================= */
 $('#btnShare').innerHTML = ic('share')+'<span>Share</span>';
@@ -1403,14 +1600,15 @@ $('#monthbar').addEventListener('click', e=>{
 });
 $('#invite').addEventListener('click', e=>{
   const b=e.target.closest('[data-add]'); if(!b) return;
-  PEOPLE.forEach(p=>{ S.month[p]={on:true,u:now()}; });
+  prefs.hidden={}; savePrefs();
+  PEOPLE.forEach(p=>{ S.month[p]={on:true,u:stamp(S.month[p].u)}; });
   commit(); toast(`Welcome, ${FIRST[b.dataset.add]}! This month is for both of you now 💞`);
 });
 $('#goalForm').addEventListener('submit', e=>{
   e.preventDefault();
   const raw=e.target.goal.value.trim(), v = raw ? parseNum(raw) : 0;
   if(Number.isNaN(v)){ toast('Type the goal as a number, for example 500'); return; }
-  S.goals[curMonth]={amount:v,u:now()}; e.target.goal.blur(); commit();
+  S.goals[curMonth]={amount:v,u:stamp((S.goals[curMonth]||{}).u)}; e.target.goal.blur(); commit();
   toast(v?'Goal set. Let’s light those windows 🏡':'Goal removed');
 });
 addEventListener('storage', e=>{ if(e.key===KEY){ S=clean(readJSON(KEY)); render(); } });
@@ -1440,6 +1638,7 @@ render();
 const md = pad(new Date().getMonth()+1)+'-'+pad(new Date().getDate());
 showMessage(SPECIAL[md] && prefs.special!==md ? (prefs.special=md, savePrefs(), SPECIAL[md]) : null);
 if(!storageOK) $('#banner').hidden=false;
+startSync();
 takeFromAddress();
 </script>
 </body>
